@@ -52,10 +52,7 @@ class GeofenceRegistrar(
         applied.isNotEmpty() && lastAppliedGeneration == generation && applied == desired.sortedBy { it.officeId }
     }
 
-    /**
-     * [versions] lets a new process recognize unchanged offices without persisting coordinates.
-     * While this process owns the applied geometry, its exact comparison takes precedence.
-     */
+    /** Versions label diagnostic attempts only; geometry identity comes from configured boundaries. */
     suspend fun synchronize(desired: List<OfficeRegistrationIntent>, ready: Boolean, force: Boolean = false,
         generation: Long = 0L, reason: RegistrationReason = RegistrationReason.UNKNOWN,
         versions: Map<String, Long> = emptyMap()): CaptureStatus = lock.withLock {
@@ -88,17 +85,8 @@ class GeofenceRegistrar(
                 CaptureHealth.registration(it.registration)
             }
         }
-        if (!force && sorted == lastApplied && generation == lastAppliedGeneration) {
-            // A name or grace edit can advance Room's version without changing any fence.
-            // Remember it so the following process can recognize the same geometry.
-            val ids = sorted.mapTo(mutableSetOf()) { it.officeId }
-            if (ids.isNotEmpty() && versions.keys.containsAll(ids)) {
-                val latest = versions.filterKeys { it in ids }
-                if (inventory.read()?.versions != latest) inventory.save(generation, ids, latest)
-            }
-            return@withLock CaptureStatus(
-                if (sorted.isEmpty()) RegistrationStatus.NO_OFFICES else RegistrationStatus.ACTIVE, sorted.size)
-        }
+        if (!force && sorted == lastApplied && generation == lastAppliedGeneration) return@withLock CaptureStatus(
+            if (sorted.isEmpty()) RegistrationStatus.NO_OFFICES else RegistrationStatus.ACTIVE, sorted.size)
         CaptureHealth.registration(RegistrationStatus.REGISTERING)
         val cycle = startCycle(RegistrationKind.SYNC, reason, generation, sorted.size)
         var removal: RegistrationStep? = null
@@ -124,28 +112,24 @@ class GeofenceRegistrar(
             val desiredIds = sorted.mapTo(mutableSetOf()) { it.officeId }
             val trackedState = requireNotNull(known)
             val tracked = trackedState.ids
-            val current = lastApplied.orEmpty().associateBy { it.officeId }
+            val fingerprints = sorted.associate { it.officeId to geometryFingerprint(it) }
             val obsolete = tracked - desiredIds
+            // Legacy inventories without a digest are unproven and retired once.
             val changed = tracked.intersect(desiredIds).filterTo(mutableSetOf()) { id ->
-                val oldVersion = trackedState.versions[id]
-                val newVersion = versions[id]
-                val applied = current[id]
-                val desiredOffice = sorted.first { it.officeId == id }
-                if (applied != null) applied != desiredOffice
-                else oldVersion == null || oldVersion != newVersion
+                trackedState.geometry[id] != fingerprints[id]
             }
             val retire = obsolete + changed
             if (retire.isNotEmpty()) {
                 removing = true
                 operations.removeIds(retire.toList())
                 removal = RegistrationStep.REMOVED
-                inventory.save(generation, tracked - retire, trackedState.versions - retire)
+                inventory.save(generation, tracked - retire, trackedState.geometry - retire)
                 removing = false
             }
             // Remove stale or edited IDs before adding: failed adds cannot leave old geometry live,
             // and the platform's fence limit is not consumed by old and new sets together.
             // Journal desired IDs before add, since a cancelled call can still complete.
-            inventory.save(generation, desiredIds, versions.filterKeys { it in desiredIds })
+            inventory.save(generation, desiredIds, fingerprints)
             sorted.forEach { office -> addLogged(cycle, office, 0, generation, versions) }
             lastApplied = sorted
             lastAppliedGeneration = generation

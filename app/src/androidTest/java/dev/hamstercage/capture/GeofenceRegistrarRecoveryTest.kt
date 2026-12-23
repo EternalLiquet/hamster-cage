@@ -158,25 +158,25 @@ class GeofenceRegistrarRecoveryTest {
         assertEquals(setOf("b"), operations.registered)
     }
 
-    @Test fun metadataOnlyEditKeepsWorkingFenceOnFailureAndRestart() = runBlocking {
+    @Test fun metadataOnlyEditBeforeRestartKeepsWorkingFenceWhenAddFails() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         grantLocation()
         val operations = RecordingFences()
         val inventory = MemoryInventory()
-        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
         val desired = listOf(office("a", 150f))
-        registrar.synchronize(desired, true, versions = mapOf("a" to 1L))
-        registrar.synchronize(desired, true, versions = mapOf("a" to 2L))
-        assertEquals(2L, inventory.state?.versions?.get("a"))
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.ACTIVE, registrar.synchronize(desired, true,
+            versions = mapOf("a" to 1L)).registration)
+        val fingerprint = geometryFingerprint(desired.single())
+        assertEquals(fingerprint, inventory.state?.geometry?.get("a"))
         operations.failAddNumber = operations.adds + 1
-        assertEquals(RegistrationStatus.FAILED, registrar.synchronize(desired, true, force = true,
-            versions = mapOf("a" to 3L)).registration)
-        assertEquals(setOf("a"), operations.registered)
+        // Room's name/grace version advanced before this new process observed an update.
         val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
-        operations.failAddNumber = operations.adds + 1
         assertEquals(RegistrationStatus.FAILED, restarted.synchronize(desired, true,
             versions = mapOf("a" to 3L)).registration)
         assertEquals(setOf("a"), operations.registered)
+        assertTrue(operations.removedIds.isEmpty())
+        assertEquals(fingerprint, inventory.state?.geometry?.get("a"))
     }
 
     @Test fun changedBoundaryIsRetiredBeforeFailedAddAndRestartRecovers() = runBlocking {
@@ -192,15 +192,37 @@ class GeofenceRegistrarRecoveryTest {
         operations.failAddNumber = operations.adds + 1
         val edited = a.copy(radiusMeters = 300f)
         assertEquals(RegistrationStatus.FAILED, registrar.synchronize(listOf(edited, b), true,
-            versions = mapOf("a" to 2, "b" to 1)).registration)
+            versions = mapOf("a" to 1, "b" to 1)).registration)
         assertEquals(setOf("b"), operations.registered)
         assertFalse(registrar.appliedSetMatches(listOf(a, b), 0L))
         operations.failAddNumber = null
         val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
         assertEquals(RegistrationStatus.ACTIVE, restarted.synchronize(listOf(edited, b), true,
-            versions = mapOf("a" to 2, "b" to 1)).registration)
+            versions = mapOf("a" to 1, "b" to 1)).registration)
         assertEquals(setOf("a", "b"), operations.registered)
         assertEquals(300f, operations.radiusByOffice.getValue("a"), 0f)
+    }
+
+    @Test fun changedGeometryWithSameVersionIsRemovedBeforeRestartAdd() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        grantLocation()
+        val operations = RecordingFences()
+        val inventory = MemoryInventory()
+        val a = office("a", 150f)
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.ACTIVE, registrar.synchronize(listOf(a), true,
+            versions = mapOf("a" to 8L)).registration)
+        operations.failAddNumber = operations.adds + 1
+        val edited = a.copy(latitude = 1.0)
+        val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.FAILED, restarted.synchronize(listOf(edited), true,
+            versions = mapOf("a" to 8L)).registration)
+        assertEquals(listOf("a"), operations.removedIds)
+        assertTrue(operations.registered.isEmpty())
+        operations.failAddNumber = null
+        assertEquals(RegistrationStatus.ACTIVE, restarted.synchronize(listOf(edited), true,
+            versions = mapOf("a" to 8L)).registration)
+        assertEquals(setOf("a"), operations.registered)
     }
 
     @Test fun missingVersionsAfterRestartRetiresUnprovenGeometry() = runBlocking {
@@ -276,8 +298,8 @@ class GeofenceRegistrarRecoveryTest {
     private class MemoryInventory : FenceInventory {
         var state: FenceInventoryState? = null
         override suspend fun read() = state
-        override suspend fun save(generation: Long, ids: Set<String>, versions: Map<String, Long>) {
-            state = FenceInventoryState(generation, ids, versions)
+        override suspend fun save(generation: Long, ids: Set<String>, geometry: Map<String, String>) {
+            state = FenceInventoryState(generation, ids, geometry)
         }
     }
 
@@ -288,6 +310,7 @@ class GeofenceRegistrarRecoveryTest {
         var adds = 0
         val initialTriggers = mutableListOf<Int>()
         var lastAddIds = emptyList<String>()
+        val removedIds = mutableListOf<String>()
         val registered = mutableSetOf<String>()
         val radiusByOffice = mutableMapOf<String, Float>()
 
@@ -298,6 +321,7 @@ class GeofenceRegistrarRecoveryTest {
         }
 
         override suspend fun removeIds(ids: List<String>) {
+            removedIds += ids
             if (failRemoval) error("synthetic cleanup failure")
             registered.removeAll(ids.toSet())
             ids.forEach(radiusByOffice::remove)

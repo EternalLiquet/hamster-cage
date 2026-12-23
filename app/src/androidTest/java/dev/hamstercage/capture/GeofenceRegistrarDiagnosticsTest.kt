@@ -194,8 +194,8 @@ class GeofenceRegistrarDiagnosticsTest {
     private class MemoryInventory : FenceInventory {
         var state: FenceInventoryState? = null
         override suspend fun read() = state
-        override suspend fun save(generation: Long, ids: Set<String>, versions: Map<String, Long>) {
-            state = FenceInventoryState(generation, ids, versions)
+        override suspend fun save(generation: Long, ids: Set<String>, geometry: Map<String, String>) {
+            state = FenceInventoryState(generation, ids, geometry)
         }
     }
 
