@@ -55,6 +55,22 @@ internal object AdaptiveConfirmation {
     internal fun delaySeconds(transition: Transition, attempt: Int): Long =
         if (transition == Transition.EXIT) 30L + (attempt - 1) * 60L else 45L
 
+    /** A wide EXIT fix may already be old at delivery; use that elapsed time for slot one only. */
+    internal fun firstExitDelaySeconds(events: List<RecordedEvent>, offices: List<dev.hamstercage.domain.Office>,
+        receivedAt: Instant): Long {
+        val radiusById = offices.filter { it.enabled && it.countsTowardAttendance }
+            .associate { it.id to it.radiusMeters }
+        val elapsed = events.mapNotNull { fact ->
+            val radius = radiusById[fact.event.officeId] ?: return@mapNotNull null
+            val observed = fact.observedLocationAt ?: return@mapNotNull null
+            if (fact.source != "PLAY_SERVICES_GEOFENCE" || fact.event.transition != Transition.EXIT ||
+                fact.accuracyMeters?.let { it.isFinite() && it > radius } != true ||
+                observed > receivedAt) return@mapNotNull null
+            java.time.Duration.between(observed, receivedAt).seconds
+        }.maxOrNull() ?: return 30L
+        return (30L - elapsed).coerceAtLeast(0L)
+    }
+
     data class Candidate(val eventId: String, val officeId: String, val generation: Long,
         val versionsFingerprint: String, val officeIds: List<String>, val attempt: Int = 1,
         val bounded: Boolean = false)
@@ -71,13 +87,14 @@ internal object AdaptiveConfirmation {
     }
 
     suspend fun schedule(context: Context, event: RecordedEvent, generation: Long,
-        versionsFingerprint: String, officeIds: List<String>) {
+        versionsFingerprint: String, officeIds: List<String>, firstExitDelaySeconds: Long = 30L) {
         fun request(attempt: Int) = OneTimeWorkRequestBuilder<AdaptiveConfirmationWorker>()
             .setInputData(Data.Builder().putString(ID, event.event.id).putString(OFFICE, event.event.officeId)
                 .putLong(GENERATION, generation).putString(FINGERPRINT, versionsFingerprint)
                 .putStringArray(OFFICES, officeIds.distinct().sorted().toTypedArray())
                 .putInt(ATTEMPT, attempt).putBoolean(BOUNDED, event.event.transition == Transition.EXIT).build())
-            .setInitialDelay(delaySeconds(event.event.transition, attempt), TimeUnit.SECONDS)
+            .setInitialDelay(if (event.event.transition == Transition.EXIT && attempt == 1)
+                firstExitDelaySeconds.coerceIn(0L, 30L) else delaySeconds(event.event.transition, attempt), TimeUnit.SECONDS)
             .addTag(TAG).addTag("candidate:${event.event.id}").build()
         val requests = listOf(request(1))
         // The receiver gate serializes calls. Awaiting WorkManager's commit prevents

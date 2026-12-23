@@ -26,6 +26,34 @@ class ExitVerificationTest {
         assertTrue(result.first.rejectedExitIds.isEmpty())
         assertEquals(setOf("exit"), result.first.unconfirmedExitIds)
     }
+
+    @Test fun impreciseExitNeedsIndependentDecisiveEvidence() {
+        val imprecise = exit.copy(accuracyMeters = office.radiusMeters + 80f)
+        assertTrue(oversizedExitAccuracy(imprecise, office))
+        assertFalse(oversizedExitAccuracy(exit, office))
+        assertFalse(oversizedExitAccuracy(imprecise.copy(accuracyMeters = office.radiusMeters), office))
+        val pending = state(listOf(enter, imprecise), 123)
+        assertEquals(setOf("exit"), pending.first.candidateExitIds)
+        assertEquals(exit.event.at, pending.second.intervals.single().end)
+        val singleInside = fact("inside", Transition.PRESENCE, 121, EXIT_VERIFY_INSIDE)
+        val ambiguous = state(listOf(enter, imprecise, singleInside), 126)
+        assertTrue(ambiguous.first.rejectedExitIds.isEmpty())
+        assertTrue(ambiguous.second.reviews.any { it.reason == ReviewReason.UNCONFIRMED_BOUNDARY })
+
+        val confirmed = state(listOf(enter, imprecise,
+            fact("outside-1", Transition.ABSENCE, 121, EXIT_VERIFY_OUTSIDE),
+            fact("outside-2", Transition.ABSENCE, 122, EXIT_VERIFY_OUTSIDE)), 126)
+        assertEquals(emptySet<String>(), confirmed.first.rejectedExitIds)
+        assertEquals(exit.event.at, confirmed.second.sessions.single().end)
+        assertTrue(confirmed.second.reviews.none { it.reason == ReviewReason.UNCONFIRMED_BOUNDARY })
+
+        val sustained = (1L..4L).map { fact("inside-$it", Transition.PRESENCE,
+            120 + it, EXIT_VERIFY_INSIDE) }
+        val rejected = state(listOf(enter, imprecise) + sustained, 126)
+        assertEquals(setOf("exit"), rejected.first.rejectedExitIds)
+        assertEquals(1, rejected.second.sessions.size)
+        assertTrue(rejected.second.sessions.single().isOpen)
+    }
     private fun state(facts: List<RecordedEvent>, minute: Long) = AppSnapshot(
         listOf(office), facts, emptyList(), emptyList(), Policy())
             .let { it.input(zero.plusSeconds(minute * 60)) to it.derive(zero.plusSeconds(minute * 60)) }
@@ -377,13 +405,15 @@ class ExitVerificationTest {
         assertTrue(ReviewReason.UNCONFIRMED_GAP in result.second.sessions.single().reviewReasons)
     }
 
-    @Test fun corroborationIsRequestedOnlyForAnOpenVisitWithRejectedExit() {
+    @Test fun corroborationIsRequestedForAnOpenAutomaticVisit() {
         val inside = (1L..5L).map { fact("inside-$it", Transition.PRESENCE, 120 + it, EXIT_VERIFY_INSIDE) }
         val rejected = AppSnapshot(listOf(office), listOf(enter, exit) + inside, emptyList(), emptyList(), Policy())
         assertTrue(needsPresenceCorroboration(rejected, zero.plusSeconds(140 * 60), "a"))
         val ordinary = AppSnapshot(listOf(office), listOf(enter), emptyList(), emptyList(), Policy())
-        assertFalse(needsPresenceCorroboration(ordinary, zero.plusSeconds(140 * 60), "a"))
+        assertTrue(needsPresenceCorroboration(ordinary, zero.plusSeconds(140 * 60), "a"))
         assertFalse(needsPresenceCorroboration(rejected, zero.plusSeconds(140 * 60), "b"))
+        val closed = AppSnapshot(listOf(office), listOf(enter, exit), emptyList(), emptyList(), Policy())
+        assertFalse(needsPresenceCorroboration(closed, zero.plusSeconds(140 * 60), "a"))
     }
 
     @Test fun newlyRejectedExitRequestsPlatformResync() {
