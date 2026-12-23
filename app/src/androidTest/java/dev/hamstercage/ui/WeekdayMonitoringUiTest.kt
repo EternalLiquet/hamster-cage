@@ -1,5 +1,6 @@
 package dev.hamstercage.ui
 
+import android.content.Context
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -80,6 +81,18 @@ class WeekdayMonitoringUiTest {
 
     @Test fun continueWithoutDetectionStopsMonitoringAndWorkBeforeHidingSetup() {
         val context = compose.activity.applicationContext
+        // Exercise a real transition on the clean preview fixture. Never override a
+        // pre-existing opt-out just to arrange test state.
+        assertTrue("Expected a clean monitoring fixture", runBlocking { MonitoringStore.read(context).enabled })
+        try {
+            verifyMonitoringOptOut(context)
+        } finally {
+            // The test persists the opt-out. Restore the original switch for a repeat run.
+            runBlocking { MonitoringStore.setEnabled(context, true) }
+        }
+    }
+
+    private fun verifyMonitoringOptOut(context: Context) {
         val work = WorkManager.getInstance(context)
         var enabled by mutableStateOf(true)
         compose.activity.runOnUiThread {
@@ -98,7 +111,6 @@ class WeekdayMonitoringUiTest {
         }
         fun jobs() = work.getWorkInfosForUniqueWork(WeekdayReconciliation.NAME).get(5, TimeUnit.SECONDS)
         fun active(job: WorkInfo) = job.state == WorkInfo.State.ENQUEUED || job.state == WorkInfo.State.RUNNING
-        assertTrue(runBlocking { MonitoringStore.read(context).enabled })
         // Keep the real periodic request pending so this test never needs a location fix.
         WeekdayReconciliation.schedule(context, needsFastCheck = false, initialDelayMinutes = 15)
         compose.waitUntil(10_000) { jobs().any(::active) }
