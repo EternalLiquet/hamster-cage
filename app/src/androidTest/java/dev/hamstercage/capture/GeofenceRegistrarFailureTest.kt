@@ -15,7 +15,8 @@ class GeofenceRegistrarFailureTest {
     @Test fun failedRemovalKeepsHealthUncertainUntilSuccessfulRetry() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val operations = FailingRemoval()
-        val registrar = GeofenceRegistrar(context, operations = operations)
+        val inventory = MemoryInventory()
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
 
         assertEquals(RegistrationStatus.FAILED,
             registrar.synchronize(emptyList(), ready = false).registration)
@@ -31,7 +32,7 @@ class GeofenceRegistrarFailureTest {
     @Test fun historyDeletionGenerationSeparatesOldQueuedCallbacks() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val operations = FailingRemoval().apply { fail = false }
-        val registrar = GeofenceRegistrar(context, operations = operations, retirement = MemoryRetirement())
+        val registrar = GeofenceRegistrar(context, operations = operations, retirement = MemoryRetirement(), inventory = MemoryInventory())
         val old = registrar.pendingIntent(0)
         val afterDelete = registrar.pendingIntent(1)
         try {
@@ -50,7 +51,8 @@ class GeofenceRegistrarFailureTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val operations = FailingRemoval().apply { fail = false }
         val retirement = MemoryRetirement()
-        val registrar = GeofenceRegistrar(context, operations = operations, retirement = retirement)
+        val inventory = MemoryInventory()
+        val registrar = GeofenceRegistrar(context, operations = operations, retirement = retirement, inventory = inventory)
         val stale = registrar.pendingIntent(0)
         val firstReset = registrar.pendingIntent(1)
         val secondReset = registrar.pendingIntent(2)
@@ -62,7 +64,7 @@ class GeofenceRegistrarFailureTest {
 
             operations.failedIntent = null
             // A new registrar simulates process restart with only the durable cursor.
-            val restarted = GeofenceRegistrar(context, operations = operations, retirement = retirement)
+            val restarted = GeofenceRegistrar(context, operations = operations, retirement = retirement, inventory = inventory)
             assertEquals(RegistrationStatus.NEEDS_SETUP,
                 restarted.synchronize(emptyList(), ready = false, generation = 2).registration)
             assertEquals(listOf(stale, stale, firstReset, secondReset), operations.removed)
@@ -76,6 +78,14 @@ class GeofenceRegistrarFailureTest {
             stale.cancel()
             firstReset.cancel()
             secondReset.cancel()
+        }
+    }
+
+    private class MemoryInventory : FenceInventory {
+        var state: FenceInventoryState? = null
+        override suspend fun read() = state
+        override suspend fun save(generation: Long, ids: Set<String>, geometry: Map<String, String>) {
+            state = FenceInventoryState(generation, ids, geometry)
         }
     }
 
