@@ -36,6 +36,7 @@ class GeofenceRegistrar(
     private val client: GeofencingClient = LocationServices.getGeofencingClient(context.applicationContext),
     private val operations: FenceOperations = PlayServicesFenceOperations(context.applicationContext, client),
     private val retirement: FenceRetirementLedger = PrivacyResetStore.fenceRetirement(context.applicationContext),
+    private val inventory: FenceInventory = LocalFenceInventory(context.applicationContext),
     private val log: RegistrationLog = HamsterRepository.get(context.applicationContext).registrationLog,
     private val clock: () -> Instant = Instant::now,
 ) {
@@ -66,22 +67,23 @@ class GeofenceRegistrar(
         val permitted = application.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
             (Build.VERSION.SDK_INT < 29 || application.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
         if (!ready || !permitted) {
-            // Only a removal that can invalidate fences this process applied, or an explicitly
-            // forced check, is recorded. Repeated not-ready checks would otherwise flood the log.
             val cycle = if (lastApplied != null || force) startCycle(RegistrationKind.REMOVE, reason, generation, 0) else null
-            // Revocation usually clears platform monitoring, but a failed removal
-            // leaves the platform's actual state unknown. Retry on the next sync.
-            try { removeCurrentAndPrevious(generation) }
-            catch (cancelled: CancellationException) { cycle?.let { finishInterrupted(it) }; throw cancelled }
-            catch (failure: Exception) {
+            try {
+                removeCurrentAndPrevious(generation)
+                inventory.save(generation, emptySet())
+            } catch (cancelled: CancellationException) {
+                invalidateApplied()
+                cycle?.let { finishInterrupted(it) }
+                throw cancelled
+            } catch (failure: Exception) {
+                invalidateApplied()
                 cycle?.let { finishCycle(it, RegistrationOutcome.FAILED, RegistrationStep.FAILED, null, failure) }
                 return@withLock CaptureStatus(RegistrationStatus.FAILED).also {
                     CaptureHealth.registration(it.registration)
                 }
             }
             cycle?.let { finishCycle(it, RegistrationOutcome.SUCCEEDED, RegistrationStep.REMOVED, null, null) }
-            lastApplied = null
-            lastAppliedGeneration = null
+            invalidateApplied()
             return@withLock CaptureStatus(RegistrationStatus.NEEDS_SETUP).also {
                 CaptureHealth.registration(it.registration)
             }
@@ -91,18 +93,41 @@ class GeofenceRegistrar(
         CaptureHealth.registration(RegistrationStatus.REGISTERING)
         val cycle = startCycle(RegistrationKind.SYNC, reason, generation, sorted.size)
         var removal: RegistrationStep? = null
+        var removing = false
         var finished = false
         try {
-            try { removeCurrentAndPrevious(generation); removal = RegistrationStep.REMOVED }
-            catch (failure: Exception) {
-                if (failure !is CancellationException) removal = RegistrationStep.FAILED
-                throw failure
+            var known = inventory.read()
+            require(known == null || known.generation <= generation) { "Fence inventory generation is newer than capture generation" }
+            // On upgrade from an unjournaled build, the old generation's IDs are unknowable.
+            // This one-time removal is necessary to retire disabled offices from that build.
+            if (known == null || known.generation != generation) {
+                removing = true
+                removeCurrentAndPrevious(generation)
+                removal = RegistrationStep.REMOVED
+                inventory.save(generation, emptySet())
+                removing = false
+                known = FenceInventoryState(generation, emptySet())
+            } else {
+                removing = true
+                removePrevious(generation)
+                removing = false
             }
-            // Initial trigger zero avoids treating "already inside at registration" as
-            // an observed entry. The first credited entry must be a real transition.
-            sorted.forEach { office ->
-                addLogged(cycle, office, 0, generation, versions)
+            val desiredIds = sorted.mapTo(mutableSetOf()) { it.officeId }
+            val tracked = requireNotNull(known).ids
+            val obsolete = tracked - desiredIds
+            if (obsolete.isNotEmpty()) {
+                removing = true
+                operations.removeIds(obsolete.toList())
+                removal = RegistrationStep.REMOVED
+                inventory.save(generation, tracked - obsolete)
+                removing = false
             }
+            // Remove stale IDs before adding: failed adds cannot leave a disabled office live,
+            // and the platform's fence limit is not consumed by old and new sets together.
+            // Journal desired IDs before add, since a cancelled call can still complete.
+            inventory.save(generation, (tracked - obsolete) + desiredIds)
+            sorted.forEach { office -> addLogged(cycle, office, 0, generation, versions) }
+            inventory.save(generation, desiredIds)
             lastApplied = sorted
             lastAppliedGeneration = generation
             finished = true
@@ -110,21 +135,23 @@ class GeofenceRegistrar(
             CaptureStatus(if (sorted.isEmpty()) RegistrationStatus.NO_OFFICES else RegistrationStatus.ACTIVE, sorted.size).also {
                 CaptureHealth.registration(it.registration, it.registeredCount)
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            lastApplied = null
-            lastAppliedGeneration = null
-            // A partially added set is not a healthy registration. Clear it if possible. The cycle's
-            // cleanup step records whether earlier successful adds in this cycle were removed.
-            val cleanup = try { removeCurrentAndPrevious(generation); RegistrationStep.REMOVED }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { RegistrationStep.FAILED }
+        } catch (cancelled: CancellationException) {
+            invalidateApplied()
+            throw cancelled
+        } catch (failure: Exception) {
+            invalidateApplied()
+            if (removing) removal = RegistrationStep.FAILED
             finished = true
-            finishCycle(cycle, RegistrationOutcome.FAILED, removal, cleanup, failure)
+            finishCycle(cycle, RegistrationOutcome.FAILED, removal, null, failure)
             CaptureStatus(RegistrationStatus.FAILED).also { CaptureHealth.registration(it.registration) }
         } finally {
             if (!finished) finishInterrupted(cycle)
         }
+    }
+
+    private fun invalidateApplied() {
+        lastApplied = null
+        lastAppliedGeneration = null
     }
 
     /**
@@ -154,6 +181,12 @@ class GeofenceRegistrar(
         val active = lastApplied.orEmpty().associateBy { it.officeId }
         val targets = offices.filter { active[it.officeId] == it }
         if (targets.isEmpty()) return@withLock false
+        val known = try { inventory.read() } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { invalidateApplied(); return@withLock false }
+        if (known?.generation != generation || !known.ids.containsAll(targets.map { it.officeId })) {
+            invalidateApplied()
+            return@withLock false
+        }
         val cycle = startCycle(RegistrationKind.RESYNC, RegistrationReason.REJECTED_EXIT_RESYNC, generation, targets.size)
         var finished = false
         try {
@@ -162,9 +195,10 @@ class GeofenceRegistrar(
             }
             finished = true
             finishCycle(cycle, RegistrationOutcome.SUCCEEDED, null, null, null)
-        } catch (cancelled: CancellationException) { throw cancelled }
+        } catch (cancelled: CancellationException) { invalidateApplied(); throw cancelled }
         catch (failure: Exception) {
-            // Behaviour is unchanged: the caller still sees the failure. No cleanup is attempted.
+            invalidateApplied()
+            // A replaced request may be uncertain; require a full sync before certifying the set.
             finished = true
             finishCycle(cycle, RegistrationOutcome.FAILED, null, null, failure)
             throw failure
@@ -238,13 +272,17 @@ class GeofenceRegistrar(
     private suspend fun removeCurrentAndPrevious(generation: Long) {
         // The durable cursor bounds the healthy path while retaining every
         // failed older removal for retry, including after process restart.
+        removePrevious(generation)
+        operations.remove(pendingIntent(generation))
+    }
+
+    private suspend fun removePrevious(generation: Long) {
         var prior = retirement.retiredThrough() + 1
         while (prior < generation) {
             operations.remove(pendingIntent(prior))
             retirement.markRetiredThrough(prior)
             prior++
         }
-        operations.remove(pendingIntent(generation))
     }
 
     internal fun pendingIntent(generation: Long = 0L): PendingIntent {
@@ -268,6 +306,7 @@ class GeofenceRegistrar(
 interface FenceOperations {
     suspend fun remove(intent: PendingIntent)
     suspend fun add(request: GeofencingRequest, intent: PendingIntent)
+    suspend fun removeIds(ids: List<String>) { throw UnsupportedOperationException("Request ID removal unavailable") }
 }
 
 /** Persisted after each successful prior-generation removal, never for the live generation. */
@@ -278,6 +317,7 @@ interface FenceRetirementLedger {
 
 private class PlayServicesFenceOperations(private val context: Context, private val client: GeofencingClient) : FenceOperations {
     override suspend fun remove(intent: PendingIntent) { client.removeGeofences(intent).await() }
+    override suspend fun removeIds(ids: List<String>) { client.removeGeofences(ids).await() }
     override suspend fun add(request: GeofencingRequest, intent: PendingIntent) {
         // Permission can disappear after the registrar's readiness check.
         if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED ||

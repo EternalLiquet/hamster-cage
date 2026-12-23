@@ -45,7 +45,7 @@ class GeofenceRegistrarDiagnosticsTest {
     }
 
     private fun registrar(fences: Fences, log: MemoryLog) =
-        GeofenceRegistrar(context, operations = fences, log = log, clock = clock)
+        GeofenceRegistrar(context, operations = fences, log = log, clock = clock, inventory = MemoryInventory())
 
     @Test fun eachAddIsPersistedPendingBeforeThePlatformCallThenSucceeds() = runBlocking {
         val log = MemoryLog()
@@ -94,7 +94,7 @@ class GeofenceRegistrarDiagnosticsTest {
         assertEquals(RegistrationOutcome.SUCCEEDED, attempt.status)
     }
 
-    @Test fun partialBatchFailureShowsTheEarlierSuccessAndItsCleanup() = runBlocking {
+    @Test fun partialBatchFailureRetainsEarlierSuccessForRetry() = runBlocking {
         val log = MemoryLog()
         val fences = Fences(log).apply { failAddNumber = 2 }
         val registrar = registrar(fences, log)
@@ -105,16 +105,14 @@ class GeofenceRegistrarDiagnosticsTest {
         assertEquals("API_1000", attempts[1].errorCode)
         val cycle = log.cycles.values.single()
         assertEquals(RegistrationOutcome.FAILED, cycle.outcome)
-        assertEquals(RegistrationStep.REMOVED, cycle.cleanup)
+        assertNull(cycle.cleanup)
         assertEquals("API_1000", cycle.errorCode)
-        assertTrue(fences.registered.isEmpty())
+        assertEquals(setOf("a"), fences.registered)
 
-        // Cleanup that fails too is recorded as such; registration still reports FAILED.
+        // Retry preserves the first office while replacing the uncertain second attempt.
         fences.failAddNumber = fences.adds + 2
-        fences.failRemovalCall = fences.removals + 2
         assertEquals(RegistrationStatus.FAILED, registrar.synchronize(listOf(a, b), true).registration)
-        assertEquals(RegistrationStep.FAILED, log.cycles.values.last().cleanup)
-        assertEquals(RegistrationStep.REMOVED, log.cycles.values.last().removal)
+        assertEquals(setOf("a"), fences.registered)
     }
 
     @Test fun lostCompletionIsInterruptedNeverSuccessAndEarlierPendingRowsAreResolvedOnce() = runBlocking {
@@ -193,6 +191,12 @@ class GeofenceRegistrarDiagnosticsTest {
         }
     }
 
+    private class MemoryInventory : FenceInventory {
+        var state: FenceInventoryState? = null
+        override suspend fun read() = state
+        override suspend fun save(generation: Long, ids: Set<String>) { state = FenceInventoryState(generation, ids) }
+    }
+
     private class Fences(private val log: MemoryLog, private val checkPending: Boolean = true) : FenceOperations {
         var failAddNumber: Int? = null
         var failRemovalCall: Int? = null
@@ -208,6 +212,9 @@ class GeofenceRegistrarDiagnosticsTest {
             registered.clear()
         }
 
+        override suspend fun removeIds(ids: List<String>) {
+            registered.removeAll(ids.toSet())
+        }
         override suspend fun add(request: GeofencingRequest, intent: PendingIntent) {
             adds++
             val ids = request.geofences.map { it.requestId }
