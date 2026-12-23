@@ -84,7 +84,9 @@ class GeofenceRegistrarFailureTest {
     private class MemoryInventory : FenceInventory {
         var state: FenceInventoryState? = null
         override suspend fun read() = state
-        override suspend fun save(generation: Long, ids: Set<String>) { state = FenceInventoryState(generation, ids) }
+        override suspend fun save(generation: Long, ids: Set<String>, versions: Map<String, Long>) {
+            state = FenceInventoryState(generation, ids, versions)
+        }
     }
 
     private class MemoryRetirement : FenceRetirementLedger {

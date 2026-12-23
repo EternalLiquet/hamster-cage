@@ -158,6 +158,44 @@ class GeofenceRegistrarRecoveryTest {
         assertEquals(setOf("b"), operations.registered)
     }
 
+    @Test fun changedBoundaryIsRetiredBeforeFailedAddAndRestartRecovers() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        grantLocation()
+        val operations = RecordingFences()
+        val inventory = MemoryInventory()
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        val a = office("a", 150f)
+        val b = office("b", 150f)
+        assertEquals(RegistrationStatus.ACTIVE, registrar.synchronize(listOf(a, b), true,
+            versions = mapOf("a" to 1, "b" to 1)).registration)
+        operations.failAddNumber = operations.adds + 1
+        val edited = a.copy(radiusMeters = 300f)
+        assertEquals(RegistrationStatus.FAILED, registrar.synchronize(listOf(edited, b), true,
+            versions = mapOf("a" to 2, "b" to 1)).registration)
+        assertEquals(setOf("b"), operations.registered)
+        assertFalse(registrar.appliedSetMatches(listOf(a, b), 0L))
+        operations.failAddNumber = null
+        val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.ACTIVE, restarted.synchronize(listOf(edited, b), true,
+            versions = mapOf("a" to 2, "b" to 1)).registration)
+        assertEquals(setOf("a", "b"), operations.registered)
+        assertEquals(300f, operations.radiusByOffice.getValue("a"), 0f)
+    }
+
+    @Test fun missingVersionsAfterRestartRetiresUnprovenGeometry() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        grantLocation()
+        val operations = RecordingFences()
+        val inventory = MemoryInventory()
+        val a = office("a", 150f)
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.ACTIVE, registrar.synchronize(listOf(a), true).registration)
+        operations.failAddNumber = operations.adds + 1
+        val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        assertEquals(RegistrationStatus.FAILED, restarted.synchronize(listOf(a.copy(radiusMeters = 300f)), true).registration)
+        assertTrue(operations.registered.isEmpty())
+    }
+
     @Test fun rejectedExitResyncReaddsOnlyThatOfficeWithInitialEnter() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         grantLocation()
@@ -217,7 +255,9 @@ class GeofenceRegistrarRecoveryTest {
     private class MemoryInventory : FenceInventory {
         var state: FenceInventoryState? = null
         override suspend fun read() = state
-        override suspend fun save(generation: Long, ids: Set<String>) { state = FenceInventoryState(generation, ids) }
+        override suspend fun save(generation: Long, ids: Set<String>, versions: Map<String, Long>) {
+            state = FenceInventoryState(generation, ids, versions)
+        }
     }
 
     private class RecordingFences : FenceOperations {

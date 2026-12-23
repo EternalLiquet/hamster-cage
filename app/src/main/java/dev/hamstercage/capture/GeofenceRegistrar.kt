@@ -113,21 +113,34 @@ class GeofenceRegistrar(
                 removing = false
             }
             val desiredIds = sorted.mapTo(mutableSetOf()) { it.officeId }
-            val tracked = requireNotNull(known).ids
+            val trackedState = requireNotNull(known)
+            val tracked = trackedState.ids
+            val current = lastApplied.orEmpty().associateBy { it.officeId }
             val obsolete = tracked - desiredIds
-            if (obsolete.isNotEmpty()) {
+            val changed = tracked.intersect(desiredIds).filterTo(mutableSetOf()) { id ->
+                val oldVersion = trackedState.versions[id]
+                val newVersion = versions[id]
+                val applied = current[id]
+                val desiredOffice = sorted.first { it.officeId == id }
+                if (applied != null && applied != desiredOffice) true
+                else if (oldVersion != null && newVersion != null) oldVersion != newVersion
+                else applied != desiredOffice
+            }
+            val retire = obsolete + changed
+            if (retire.isNotEmpty()) {
                 removing = true
-                operations.removeIds(obsolete.toList())
+                operations.removeIds(retire.toList())
                 removal = RegistrationStep.REMOVED
-                inventory.save(generation, tracked - obsolete)
+                inventory.save(generation, tracked - retire, trackedState.versions - retire)
                 removing = false
             }
-            // Remove stale IDs before adding: failed adds cannot leave a disabled office live,
+            // Remove stale or edited IDs before adding: failed adds cannot leave old geometry live,
             // and the platform's fence limit is not consumed by old and new sets together.
             // Journal desired IDs before add, since a cancelled call can still complete.
-            inventory.save(generation, (tracked - obsolete) + desiredIds)
+            inventory.save(generation, (tracked - retire) + desiredIds,
+                (trackedState.versions - retire) + versions.filterKeys { it in desiredIds })
             sorted.forEach { office -> addLogged(cycle, office, 0, generation, versions) }
-            inventory.save(generation, desiredIds)
+            inventory.save(generation, desiredIds, versions.filterKeys { it in desiredIds })
             lastApplied = sorted
             lastAppliedGeneration = generation
             finished = true
