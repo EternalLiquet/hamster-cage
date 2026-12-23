@@ -53,8 +53,8 @@ class GeofenceRegistrar(
     }
 
     /**
-     * [reason] and [versions] only describe the attempt in diagnostics. Logging never changes what
-     * is registered: a diagnostic write failure is ignored and registration proceeds as before.
+     * [versions] lets a new process recognize unchanged offices without persisting coordinates.
+     * While this process owns the applied geometry, its exact comparison takes precedence.
      */
     suspend fun synchronize(desired: List<OfficeRegistrationIntent>, ready: Boolean, force: Boolean = false,
         generation: Long = 0L, reason: RegistrationReason = RegistrationReason.UNKNOWN,
@@ -88,8 +88,17 @@ class GeofenceRegistrar(
                 CaptureHealth.registration(it.registration)
             }
         }
-        if (!force && sorted == lastApplied && generation == lastAppliedGeneration) return@withLock CaptureStatus(
-            if (sorted.isEmpty()) RegistrationStatus.NO_OFFICES else RegistrationStatus.ACTIVE, sorted.size)
+        if (!force && sorted == lastApplied && generation == lastAppliedGeneration) {
+            // A name or grace edit can advance Room's version without changing any fence.
+            // Remember it so the following process can recognize the same geometry.
+            val ids = sorted.mapTo(mutableSetOf()) { it.officeId }
+            if (ids.isNotEmpty() && versions.keys.containsAll(ids)) {
+                val latest = versions.filterKeys { it in ids }
+                if (inventory.read()?.versions != latest) inventory.save(generation, ids, latest)
+            }
+            return@withLock CaptureStatus(
+                if (sorted.isEmpty()) RegistrationStatus.NO_OFFICES else RegistrationStatus.ACTIVE, sorted.size)
+        }
         CaptureHealth.registration(RegistrationStatus.REGISTERING)
         val cycle = startCycle(RegistrationKind.SYNC, reason, generation, sorted.size)
         var removal: RegistrationStep? = null
@@ -122,9 +131,8 @@ class GeofenceRegistrar(
                 val newVersion = versions[id]
                 val applied = current[id]
                 val desiredOffice = sorted.first { it.officeId == id }
-                if (applied != null && applied != desiredOffice) true
-                else if (oldVersion != null && newVersion != null) oldVersion != newVersion
-                else applied != desiredOffice
+                if (applied != null) applied != desiredOffice
+                else oldVersion == null || oldVersion != newVersion
             }
             val retire = obsolete + changed
             if (retire.isNotEmpty()) {
@@ -137,10 +145,8 @@ class GeofenceRegistrar(
             // Remove stale or edited IDs before adding: failed adds cannot leave old geometry live,
             // and the platform's fence limit is not consumed by old and new sets together.
             // Journal desired IDs before add, since a cancelled call can still complete.
-            inventory.save(generation, (tracked - retire) + desiredIds,
-                (trackedState.versions - retire) + versions.filterKeys { it in desiredIds })
-            sorted.forEach { office -> addLogged(cycle, office, 0, generation, versions) }
             inventory.save(generation, desiredIds, versions.filterKeys { it in desiredIds })
+            sorted.forEach { office -> addLogged(cycle, office, 0, generation, versions) }
             lastApplied = sorted
             lastAppliedGeneration = generation
             finished = true

@@ -82,7 +82,7 @@ class GeofenceRegistrarRecoveryTest {
         assertEquals(setOf("b"), operations.registered)
     }
 
-    @Test fun partialAddFailureIsCleanedAndRetryRegistersCompleteSet() = runBlocking {
+    @Test fun partialAddFailureRetainsSuccessAndRetryRegistersCompleteSet() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         grantLocation()
         val operations = RecordingFences().apply { failAddNumber = 2 }
@@ -156,6 +156,27 @@ class GeofenceRegistrarRecoveryTest {
         operations.failAddNumber = null
         assertEquals(RegistrationStatus.ACTIVE, registrar.synchronize(listOf(b), true).registration)
         assertEquals(setOf("b"), operations.registered)
+    }
+
+    @Test fun metadataOnlyEditKeepsWorkingFenceOnFailureAndRestart() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        grantLocation()
+        val operations = RecordingFences()
+        val inventory = MemoryInventory()
+        val registrar = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        val desired = listOf(office("a", 150f))
+        registrar.synchronize(desired, true, versions = mapOf("a" to 1L))
+        registrar.synchronize(desired, true, versions = mapOf("a" to 2L))
+        assertEquals(2L, inventory.state?.versions?.get("a"))
+        operations.failAddNumber = operations.adds + 1
+        assertEquals(RegistrationStatus.FAILED, registrar.synchronize(desired, true, force = true,
+            versions = mapOf("a" to 3L)).registration)
+        assertEquals(setOf("a"), operations.registered)
+        val restarted = GeofenceRegistrar(context, operations = operations, inventory = inventory)
+        operations.failAddNumber = operations.adds + 1
+        assertEquals(RegistrationStatus.FAILED, restarted.synchronize(desired, true,
+            versions = mapOf("a" to 3L)).registration)
+        assertEquals(setOf("a"), operations.registered)
     }
 
     @Test fun changedBoundaryIsRetiredBeforeFailedAddAndRestartRecovers() = runBlocking {
