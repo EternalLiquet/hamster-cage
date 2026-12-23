@@ -1,6 +1,7 @@
 package dev.hamstercage.data
 
 import dev.hamstercage.domain.Transition
+import dev.hamstercage.domain.Office
 import java.time.Duration
 import java.time.Instant
 
@@ -15,6 +16,10 @@ internal data class ExitVerificationState(
 
 internal const val EXIT_VERIFY_INSIDE = "EXIT_VERIFICATION_INSIDE"
 internal const val EXIT_VERIFY_OUTSIDE = "EXIT_VERIFICATION_OUTSIDE"
+/** An EXIT's accuracy circle cannot identify a departure boundary within this office. */
+internal fun oversizedExitAccuracy(fact: RecordedEvent?, office: Office?): Boolean =
+    fact?.source == "PLAY_SERVICES_GEOFENCE" && fact.event.transition == Transition.EXIT &&
+        office != null && fact.accuracyMeters?.let { it > office.radiusMeters } == true
 internal val decisivePresenceSources = setOf(EXIT_VERIFY_INSIDE,
     "ADAPTIVE_LOCATION_CONFIRMATION", "ADAPTIVE_RECOVERY_CONFIRMATION",
     "FOREGROUND_LOCATION_RECONCILIATION", "BACKGROUND_LOCATION_RECONCILIATION", PRESENCE_CORROBORATION)
@@ -203,14 +208,8 @@ internal fun exitVerificationState(evidence: List<RecordedEvent>, now: Instant):
 internal fun newlyRejectedExitIds(before: ExitVerificationState, after: ExitVerificationState): Set<String> =
     after.rejectedIds - before.rejectedIds
 
-/**
- * After a rejected EXIT, the platform may still consider the device outside and so report
- * no further EXIT for a real departure. Routine inside checks are then worth recording,
- * because they are the only evidence that bounds that visit's credit.
- */
+/** A decisive inside check bounds a later missing departure without claiming an entry time. */
 internal fun needsPresenceCorroboration(snapshot: AppSnapshot, now: Instant, officeId: String): Boolean {
-    val rejected = snapshot.input(now).rejectedExitIds
-    if (rejected.isEmpty()) return false
     return snapshot.derive(now).sessions.any { it.isOpen && it.officeId == officeId &&
-        it.manualSessionId == null && it.sourceEventIds.any { id -> id in rejected } }
+        it.manualSessionId == null }
 }

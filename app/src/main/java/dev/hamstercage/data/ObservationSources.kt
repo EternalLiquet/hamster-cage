@@ -2,7 +2,7 @@ package dev.hamstercage.data
 
 import dev.hamstercage.domain.Transition
 
-/** A routine inside check recorded only to corroborate an open visit whose EXIT was rejected. */
+/** A routine inside check corroborating an automatic open visit without restarting it. */
 internal const val PRESENCE_CORROBORATION = "BACKGROUND_PRESENCE_CORROBORATION"
 
 /** Every persisted observation source and the transitions it may record. */

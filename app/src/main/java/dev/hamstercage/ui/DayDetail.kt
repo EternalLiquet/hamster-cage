@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import dev.hamstercage.domain.*
 import dev.hamstercage.data.RecordedEvent
+import dev.hamstercage.data.oversizedExitAccuracy
 import java.time.Instant
 import java.time.Duration
 import java.time.LocalDate
@@ -163,6 +164,8 @@ fun DayDetailScreen(input: AttendanceInput, result: AttendanceResult, date: Loca
                 currentFix && event.transition == Transition.PRESENCE -> "Location check: inside"
                 else -> transitionLabel(event.transition)
             }} · ${office(event.officeId)} · ${at(event.at)}")
+            if (oversizedExitAccuracy(evidenceById[event.id], offices[event.officeId]))
+                Text("The location uncertainty was larger than this office’s radius. Check the departure time.")
             if (currentFix) Text(when {
                 event.transition == Transition.ABSENCE ->
                     "A one-time location check found you outside the office area. The exact time you left is unknown."

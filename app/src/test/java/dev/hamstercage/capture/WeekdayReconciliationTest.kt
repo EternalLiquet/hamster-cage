@@ -84,9 +84,10 @@ class WeekdayReconciliationTest {
         assertEquals(check, first.single().event.at)
         assertEquals(check, first.single().observedLocationAt)
         assertEquals(receipt, first.single().receivedAt)
-        val saved = snapshot(first.single().event)
-        assertEquals(0, reconciliationFacts(saved, ledger(check), check.plusSeconds(1800),
-            check.plusSeconds(1800), office.id).size)
+        val saved = snapshotEvidence(first.single())
+        assertEquals(listOf(dev.hamstercage.data.PRESENCE_CORROBORATION),
+            reconciliationFacts(saved, ledger(check), check.plusSeconds(1800),
+                check.plusSeconds(1800), office.id).map { it.source })
         val result = saved.derive(check.plusSeconds(360))
         assertEquals(check.plusSeconds(300), result.intervals.single().start)
     }
@@ -184,8 +185,9 @@ class WeekdayReconciliationTest {
         // A later same-office fix establishes current presence, not a
         // departure from the earlier candidate EXIT.
         assertEquals(1, result.reviews.count { it.reason == ReviewReason.UNCONFIRMED_BOUNDARY })
-        assertTrue(reconciliationFacts(saved, ledger(fixAt), fixAt.plusSeconds(1800),
-            fixAt.plusSeconds(1800), office.id).isEmpty())
+        assertEquals(listOf(dev.hamstercage.data.PRESENCE_CORROBORATION),
+            reconciliationFacts(saved, ledger(fixAt), fixAt.plusSeconds(1800),
+                fixAt.plusSeconds(1800), office.id).map { it.source })
     }
 
     @Test fun priorDecisiveConfirmationPreventsRepeatedFinalExitResolution() {
@@ -210,6 +212,28 @@ class WeekdayReconciliationTest {
         assertTrue(after.intervals.isEmpty())
         assertTrue(reconciliationFacts(snapshot(before.events.single(), absence.single().event),
             ledger(check), check.plusSeconds(1800), check.plusSeconds(1800), null).isEmpty())
+    }
+
+    @Test fun ordinaryInsideCheckBoundsLostDepartureWithoutRepeatingGrace() {
+        val entered = time("2026-09-28T13:00:00Z")
+        val insideAt = entered.plusSeconds(3600)
+        val outsideAt = insideAt.plusSeconds(1800)
+        val enter = RawEvent("enter", office.id, Transition.ENTER, entered)
+        val before = snapshot(enter)
+        val inside = reconciliationFacts(before, ledger(entered), insideAt, insideAt, office.id, 12f)
+        assertEquals(listOf(Transition.PRESENCE), inside.map { it.event.transition })
+        assertEquals("BACKGROUND_PRESENCE_CORROBORATION", inside.single().source)
+        val corroborated = before.copy(eventEvidence = before.eventEvidence + inside)
+        assertEquals(1, corroborated.derive(insideAt).sessions.size)
+        val outside = reconciliationFacts(corroborated, ledger(insideAt), outsideAt, outsideAt, null, 12f)
+        assertEquals(listOf(Transition.ABSENCE), outside.map { it.event.transition })
+        val result = corroborated.copy(eventEvidence = corroborated.eventEvidence + outside).derive(outsideAt)
+        assertEquals(1, result.sessions.size)
+        assertEquals(entered.plusSeconds(300), result.intervals.single().start)
+        assertEquals(insideAt, result.intervals.single().end)
+        assertTrue(ReviewReason.UNCONFIRMED_GAP in result.sessions.single().reviewReasons)
+        assertTrue(reconciliationFacts(corroborated, ledger(insideAt), insideAt.plusSeconds(30),
+            insideAt, office.id).isEmpty()) // stale/equal-time fix cannot duplicate evidence
     }
 
     @Test fun changedOfficeLeavesOldUnknownAndStartsNewObservedVisit() {
@@ -265,7 +289,7 @@ class WeekdayReconciliationTest {
         assertTrue(result.reviews.none { it.reason == ReviewReason.UNCONFIRMED_BOUNDARY })
     }
 
-    @Test fun rejectedExitVisitRecordsCorroboratingInsideChecksOnly() {
+    @Test fun openVisitRecordsCorroboratingInsideChecksWithoutNewGrace() {
         val start = time("2026-09-28T13:00:00Z")
         val enter = RecordedEvent(RawEvent("enter", office.id, Transition.ENTER, start), start)
         val exit = RecordedEvent(RawEvent("exit", office.id, Transition.EXIT, start.plusSeconds(7200)),
@@ -284,9 +308,10 @@ class WeekdayReconciliationTest {
         val updated = rejected.copy(eventEvidence = rejected.eventEvidence + facts).derive(fixAt)
         assertEquals(1, updated.sessions.size)
         assertEquals(start, updated.sessions.single().start)
-        // An ordinary already-present visit still records nothing.
+        // An ordinary already-present visit also retains a bounded inside fix.
         val ordinary = snapshotEvidence(enter)
-        assertTrue(reconciliationFacts(ordinary, CoverageLedger().registrationSucceeded(start.minusSeconds(60), zone, true)
-            .observed(start), fixAt, fixAt, office.id, 12f).isEmpty())
+        assertEquals(listOf(dev.hamstercage.data.PRESENCE_CORROBORATION),
+            reconciliationFacts(ordinary, CoverageLedger().registrationSucceeded(start.minusSeconds(60), zone, true)
+                .observed(start), fixAt, fixAt, office.id, 12f).map { it.source })
     }
 }

@@ -89,6 +89,9 @@ internal fun canRequestReconciliationFix(now: Instant, zone: ZoneId, enabled: Bo
 /** Current-state evidence only. ABSENCE leaves an old, unobserved span for review. */
 internal fun reconciliationFacts(snapshot: AppSnapshot, coverage: CoverageLedger, now: Instant,
     fixAt: Instant, officeId: String?, accuracyMeters: Float? = null): List<RecordedEvent> {
+    // An already persisted fix is not a second independent observation on replay.
+    if (snapshot.eventEvidence.any { it.observedLocationAt == fixAt &&
+            it.event.officeId == officeId && it.event.transition == Transition.PRESENCE }) return emptyList()
     val active = snapshot.derive(now).sessions.filter { it.isOpen }
     val open = active.filter { it.manualSessionId == null }
     // An EXIT can close the derived session before confirmation arrives. A later
@@ -106,8 +109,8 @@ internal fun reconciliationFacts(snapshot: AppSnapshot, coverage: CoverageLedger
                 Transition.PRESENCE, fixAt), now, fixAt, "BACKGROUND_LOCATION_RECONCILIATION", accuracyMeters)
           }
           ReconcileOutcome.ALREADY_PRESENT -> if (needsPresenceCorroboration(snapshot, now, officeId)) {
-            // The platform may not report a real departure after a rejected EXIT, so this
-            // routine inside check is the evidence that bounds the visit's credit.
+            // A routine inside check bounds credit if a subsequent departure is lost.
+            // It corroborates the current visit without restarting arrival grace.
             facts += RecordedEvent(RawEvent(HamsterRepository.newId(), officeId,
                 Transition.PRESENCE, fixAt), now, fixAt, PRESENCE_CORROBORATION, accuracyMeters)
           }
