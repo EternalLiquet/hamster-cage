@@ -23,6 +23,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
@@ -63,7 +65,9 @@ class CaptureController private constructor(context: Context) {
         scope.launch { MonitoringStore.state(application).collect(CaptureHealth::monitoring) }
         scope.launch {
             var lastRevision = -1L
-            combine(repository.state, readiness, MonitoringStore.state(application)) { state, prerequisites, monitoring ->
+            // Diagnostic writes must not trigger registration or reset the periodic schedule.
+            combine(repository.state, readiness, MonitoringStore.state(application).map { it.enabled }
+                .distinctUntilChanged()) { state, prerequisites, monitoring ->
                 Triple(state, prerequisites, monitoring)
             }.collect { (state, prerequisites, monitoring) ->
                     if (prerequisites == null || state == StorageState.Loading) return@collect
@@ -75,7 +79,7 @@ class CaptureController private constructor(context: Context) {
                         force -> RegistrationReason.FOREGROUND_CHECK
                         else -> RegistrationReason.STATE_CHANGED
                     }
-                    try { reconcile(state, prerequisites.ready, monitoring.enabled, force, reason = reason) }
+                    try { reconcile(state, prerequisites.ready, monitoring, force, reason = reason) }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { CaptureHealth.registration(RegistrationStatus.FAILED) }
                 }
@@ -94,7 +98,13 @@ class CaptureController private constructor(context: Context) {
      * evidence. A background job is itself evidence that the app was not force-stopped.
      */
     suspend fun refreshIfNeededForProcess(reason: RegistrationReason = RegistrationReason.UNKNOWN) {
-        if (!processStarted) refreshFromSystem(backgroundStart = true, reason = reason)
+        val reset = PrivacyResetStore.read(application) as? PrivacyResetState.Idle ?: return
+        val state = repository.state.first() as? StorageState.Ready ?: return
+        if (needsRegistrationRepair(processStarted, CaptureHealth.state.value.registration,
+                CoverageStore.state(application).first()) ||
+            !registrar.appliedSetMatches(state.snapshot.registrationIntents(), reset.generation)) {
+            refreshFromSystem(backgroundStart = true, reason = reason)
+        }
     }
 
     suspend fun setMonitoringEnabled(enabled: Boolean) {
@@ -129,7 +139,9 @@ class CaptureController private constructor(context: Context) {
             CaptureHealth.registration(RegistrationStatus.FAILED)
             return@withLock
         }
-        val now = Instant.now()
+        // Re-read under the same gate used for privacy reset and platform registration.
+        val monitoring = enabled && MonitoringStore.read(application).enabled
+        val now = captureNow()
         val zone = (state as? StorageState.Ready)?.snapshot?.policy?.zoneId ?: ZoneId.systemDefault()
         val identity = processIdentity()
         if (!processStarted) {
@@ -149,7 +161,14 @@ class CaptureController private constructor(context: Context) {
         val status = when (state) {
             is StorageState.Ready -> {
                 val intents = state.snapshot.registrationIntents()
-                registrar.synchronize(intents, ready && enabled, force, reset.generation, reason,
+                if (monitoring && ready && intents.isNotEmpty()) {
+                    // Arrange a recovery path before a suspending platform call can be cancelled.
+                    updateReconciliationAfterObservation(application, state.snapshot, now)
+                    if (force || !registrar.appliedSetMatches(intents, reset.generation)) {
+                        CoverageStore.change(application) { it.beginRefresh(now, zone) }
+                    }
+                }
+                registrar.synchronize(intents, ready && monitoring, force, reset.generation, reason,
                     officeVersions(intents.map { it.officeId }))
             }
             StorageState.Unavailable -> {
@@ -159,18 +178,17 @@ class CaptureController private constructor(context: Context) {
             }
             StorageState.Loading -> return@withLock
         }
-        if (!enabled && status.registration == RegistrationStatus.NEEDS_SETUP) {
+        if (!monitoring && status.registration == RegistrationStatus.NEEDS_SETUP) {
             CaptureHealth.registration(RegistrationStatus.DISABLED)
         }
         CoverageStore.change(application) { ledger ->
             if (status.registration == RegistrationStatus.ACTIVE || status.registration == RegistrationStatus.NO_OFFICES)
                 ledger.registrationSucceeded(now, zone, status.registration == RegistrationStatus.ACTIVE, identity)
-            else ledger.outage(now, zone).copy(registration = if (!enabled &&
+            else ledger.outage(now, zone).copy(registration = if (!monitoring &&
                 status.registration == RegistrationStatus.NEEDS_SETUP) RegistrationStatus.DISABLED else status.registration)
         }
-        if (enabled && status.registration == RegistrationStatus.ACTIVE && state is StorageState.Ready)
-            updateReconciliationAfterObservation(application, state.snapshot, now)
-        else {
+        // A failed registration or transient storage read must not cancel its own backstop.
+        if (!retainWeekdayWork(monitoring, ready, status.registration)) {
             WeekdayReconciliation.cancel(application)
             AdaptiveConfirmation.cancelAll(application)
         }

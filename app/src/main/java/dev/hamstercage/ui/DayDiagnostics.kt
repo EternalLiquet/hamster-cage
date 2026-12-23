@@ -2,6 +2,7 @@ package dev.hamstercage.ui
 
 import dev.hamstercage.capture.BoundaryCheckCodec
 import dev.hamstercage.capture.BoundaryCheckEntry
+import dev.hamstercage.capture.WeekdayCheck
 import dev.hamstercage.capture.CaptureStatus
 import dev.hamstercage.capture.CoverageLedger
 import dev.hamstercage.data.AppSnapshot
@@ -20,7 +21,7 @@ data class DayDiagnostics(val json: String, val observationCount: Int, val conte
     val firstIncludedDay: LocalDate, val lastIncludedDay: LocalDate,
     val registrationCount: Int = 0, val registrationContextCount: Int = 0,
     val registrationCycleCount: Int = 0, val registrationCycleContextCount: Int = 0,
-    val boundaryCheckCount: Int = 0)
+    val boundaryCheckCount: Int = 0, val weekdayCheckCount: Int = 0)
 
 /** How far before the selected day an office's most recent registration attempt may be included. */
 internal const val REGISTRATION_LOOKBACK_DAYS = 7L
@@ -33,13 +34,15 @@ internal const val REGISTRATION_LOOKBACK_DAYS = 7L
 internal fun dayDiagnostics(snapshot: AppSnapshot, date: LocalDate, now: Instant,
     coverage: CoverageLedger?, capture: CaptureStatus, appVersion: String,
     registrations: RegistrationDiagnostics? = null,
-    boundaryChecks: List<BoundaryCheckEntry>? = null): DayDiagnostics {
+    boundaryChecks: List<BoundaryCheckEntry>? = null,
+    weekdayChecks: List<WeekdayCheck>? = null): DayDiagnostics {
     val input = snapshot.input(now).copy(historyStartDate = coverage?.historyStartDate,
         unknownDates = coverage?.unreviewedUnknownDates.orEmpty())
     val detail = explainDay(input, AttendanceEngine.derive(input), date)
     val zone = input.policy.zoneId
     val start = date.atStartOfDay(zone).toInstant()
     val end = date.plusDays(1).atStartOfDay(zone).toInstant()
+    val runs = weekdayChecks?.filter { it.at >= start && it.at < end && it.at <= now }?.sortedBy { it.at }
     val previousDay = date.minusDays(1).atStartOfDay(zone).toInstant()
     val relatedOfficeIds = detail.rawEvents.map { it.officeId }.toSet() +
         detail.manualSessions.map { it.officeId } + detail.sessions.map { it.officeId }
@@ -226,6 +229,9 @@ internal fun dayDiagnostics(snapshot: AppSnapshot, date: LocalDate, now: Instant
             "startedAt" to attempt.startedAt.toString(), "completedAt" to attempt.completedAt?.toString(),
             "status" to attempt.status.name, "errorCode" to sanitizedErrorCode(attempt.errorCode),
             "context" to (attempt.startedAt < start || attempt.startedAt >= end)) },
+        "weekdayChecks" to runs?.map { run -> linkedMapOf<String, Any?>(
+            "startedAt" to run.at.toString(), "runAttempt" to run.attempt, "outcome" to run.outcome.name) },
+        "weekdayCheckNote" to "Only retained runs on this day are shown. Missing runs and unfinished checks have unknown outcomes.",
         "boundaryCheckDiagnostics" to boundaryChecks?.let { retained -> linkedMapOf<String, Any?>(
             "retentionDays" to BoundaryCheckCodec.RETENTION.toDays(),
             "maxRetained" to BoundaryCheckCodec.MAX_ENTRIES,
@@ -266,7 +272,7 @@ internal fun dayDiagnostics(snapshot: AppSnapshot, date: LocalDate, now: Instant
         evidence.count { it.event.at < start || it.event.at >= end }, firstIncludedDay, lastIncludedDay,
         attemptsInWindow.size, includedAttempts.size - attemptsInWindow.size,
         includedCycles.count { it.startedAt >= start && it.startedAt < end },
-        includedCycles.count { it.startedAt < start || it.startedAt >= end }, includedChecks.size)
+        includedCycles.count { it.startedAt < start || it.startedAt >= end }, includedChecks.size, runs.orEmpty().size)
 }
 
 private fun jsonValue(value: Any?): String = when (value) {

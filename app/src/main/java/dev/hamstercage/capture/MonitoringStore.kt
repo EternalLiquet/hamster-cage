@@ -3,6 +3,11 @@ package dev.hamstercage.capture
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.Preferences
+import dev.hamstercage.privacy.PrivacyResetState
+import dev.hamstercage.privacy.PrivacyResetStore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -15,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.monitoringPreferences by preferencesDataStore("attendance_monitoring")
+private val RUNS = stringPreferencesKey("weekday_runs")
 private val ENABLED = booleanPreferencesKey("enabled")
 private val VERIFIED = longPreferencesKey("last_verified_ms")
 private val RESULT = stringPreferencesKey("last_result")
@@ -46,8 +52,39 @@ internal object MonitoringStore {
         }
     }
 
+    fun runs(context: Context): Flow<List<WeekdayCheck>?> = context.applicationContext.monitoringPreferences.data
+        .map<Preferences, List<WeekdayCheck>?> { WeekdayCheckLog.decode(it[RUNS]) }
+        .catch { if (it is CancellationException) throw it else emit(null) }
+
+    /** A worker from an earlier generation must never recreate deleted diagnostics. */
+    suspend fun recordRun(context: Context, reset: PrivacyResetState.Idle, entry: WeekdayCheck) {
+        try {
+            withTimeoutOrNull(3_000) { CaptureWriteGate.mutex.withLock {
+                if (PrivacyResetStore.read(context) != reset) return@withLock
+                context.applicationContext.monitoringPreferences.edit { preferences ->
+                    if (preferences[ENABLED] == false) return@edit
+                    preferences[RUNS] = WeekdayCheckLog.update(preferences[RUNS], entry)
+                    val message = when (entry.outcome) {
+                        WeekdayOutcome.STORAGE_UNAVAILABLE -> "Attendance storage unavailable"
+                        WeekdayOutcome.PREREQUISITES_MISSING -> "Location permission or service unavailable"
+                        WeekdayOutcome.REGISTRATION_FAILED -> "Office registration unavailable"
+                        WeekdayOutcome.FIX_UNAVAILABLE -> "Location check unavailable"
+                        WeekdayOutcome.CHECK_FAILED -> "Check unavailable"
+                        else -> null
+                    }
+                    if (message != null) {
+                        preferences[RESULT] = message
+                        preferences.remove(FIX_ACCURACY)
+                    }
+                }
+            } }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Diagnostic storage is best effort. */ }
+    }
+
     suspend fun clearDiagnostics(context: Context) {
         context.applicationContext.monitoringPreferences.edit {
+            it.remove(RUNS)
             it.remove(VERIFIED)
             it.remove(RESULT)
             it.remove(FIX_ACCURACY)

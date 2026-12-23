@@ -1,6 +1,8 @@
 package dev.hamstercage.ui
 
 import dev.hamstercage.capture.BoundaryCheckEntry
+import dev.hamstercage.capture.WeekdayCheck
+import dev.hamstercage.capture.WeekdayOutcome
 import dev.hamstercage.capture.BoundaryCheckOutcome
 import dev.hamstercage.capture.CaptureStatus
 import dev.hamstercage.capture.CoverageLedger
@@ -31,6 +33,25 @@ class DayDiagnosticsBoundaryCheckTest {
     private fun check(id: String, attempt: Int, at: String, outcome: BoundaryCheckOutcome,
         accuracy: Float? = null, age: Long? = null) = BoundaryCheckEntry(id, attempt, Instant.parse(at),
         Instant.parse(at).plusSeconds(3), outcome, accuracy, age)
+
+    @Test fun weekdayChecksStayOnSelectedLocalDayAndDoNotChangeCredit() {
+        val start = day.atStartOfDay(data.policy.zoneId).toInstant()
+        val checks = listOf(
+            WeekdayCheck(start.minusMillis(1), 0, WeekdayOutcome.OUTSIDE),
+            WeekdayCheck(start, 0, WeekdayOutcome.REGISTRATION_FAILED),
+            WeekdayCheck(start.plusSeconds(60), 1, WeekdayOutcome.CONFIRMED),
+            WeekdayCheck(now.plusMillis(1), 0, WeekdayOutcome.STALE))
+        val result = dayDiagnostics(data, day, now, null, CaptureStatus(), "test", weekdayChecks = checks)
+        assertEquals(2, result.weekdayCheckCount)
+        assertTrue(result.json.contains("REGISTRATION_FAILED"))
+        assertTrue(result.json.contains("\"runAttempt\":1,\"outcome\":\"CONFIRMED\""))
+        assertFalse(result.json.contains(start.minusMillis(1).toString()))
+        assertFalse(result.json.contains(now.plusMillis(1).toString()))
+        val original = dayDiagnostics(data, day, now, null, CaptureStatus(), "test")
+        assertTrue(original.json.contains("\"weekdayChecks\":null"))
+        assertEquals(original.json.substringAfter("\"creditedMinutes\":"),
+            result.json.substringAfter("\"creditedMinutes\":"))
+    }
 
     @Test fun attemptsForIncludedFactsAreAliasedOrderedAndCounted() {
         val checks = listOf(
