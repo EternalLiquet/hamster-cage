@@ -18,7 +18,7 @@ class WeekdayRecoveryTest {
         }
         val interrupted = CoverageLedger().registrationSucceeded(now, zone, true).beginRefresh(now, zone)
         assertEquals(2, calls)
-        assertTrue(queued && needsRegistrationRepair(true, RegistrationStatus.ACTIVE, interrupted))
+        assertTrue(queued && needsRegistrationRepair(true, RegistrationStatus.ACTIVE, interrupted, zone))
     }
 
     @Test fun permanentEnqueueFailureIsBoundedAndCancellationIsPropagated() {
@@ -36,11 +36,12 @@ class WeekdayRecoveryTest {
 
     @Test fun interruptedOrFailedRegistrationIsRetriedEvenAfterProcessInitialization() {
         val healthy = CoverageLedger().registrationSucceeded(now, zone, true)
-        assertFalse(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy))
-        assertTrue(needsRegistrationRepair(false, RegistrationStatus.ACTIVE, healthy))
-        assertTrue(needsRegistrationRepair(true, RegistrationStatus.REGISTERING, healthy))
-        assertTrue(needsRegistrationRepair(true, RegistrationStatus.FAILED, healthy))
-        assertTrue(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy.outage(now, zone)))
+        assertFalse(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy, zone))
+        assertTrue(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy, ZoneId.of("UTC")))
+        assertTrue(needsRegistrationRepair(false, RegistrationStatus.ACTIVE, healthy, zone))
+        assertTrue(needsRegistrationRepair(true, RegistrationStatus.REGISTERING, healthy, zone))
+        assertTrue(needsRegistrationRepair(true, RegistrationStatus.FAILED, healthy, zone))
+        assertTrue(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy.outage(now, zone), zone))
     }
 
     @Test fun interruptedRefreshSurvivingTokenDoesNotCertifyGap() {
@@ -67,7 +68,7 @@ class WeekdayRecoveryTest {
 
     @Test fun onlyTransientFailuresRetryWithinBoundedAttemptBudget() {
         for (status in listOf(WeekdayOutcome.REGISTRATION_FAILED, WeekdayOutcome.STORAGE_UNAVAILABLE,
-                WeekdayOutcome.FIX_UNAVAILABLE, WeekdayOutcome.CHECK_FAILED)) {
+                WeekdayOutcome.FIX_UNAVAILABLE, WeekdayOutcome.STALE, WeekdayOutcome.CHECK_FAILED)) {
             assertTrue(status.retry(0))
             assertTrue(status.retry(1))
             assertFalse(status.retry(2))

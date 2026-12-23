@@ -2,6 +2,7 @@ package dev.hamstercage.capture
 
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.CancellationException
 
 /**
@@ -16,23 +17,24 @@ internal fun ensureRecoveryScheduled(enqueue: () -> Unit) {
 }
 
 /** Starting the process does not establish successful platform registration. */
-internal fun needsRegistrationRepair(initialized: Boolean, live: RegistrationStatus, ledger: CoverageLedger) =
+internal fun needsRegistrationRepair(initialized: Boolean, live: RegistrationStatus, ledger: CoverageLedger,
+    zone: ZoneId) =
     !initialized || live != RegistrationStatus.ACTIVE ||
-        ledger.registration != RegistrationStatus.ACTIVE || ledger.outageStartedAt != null
+        ledger.registration != RegistrationStatus.ACTIVE || ledger.outageStartedAt != null || ledger.policyZoneId != zone
 
 internal fun retainWeekdayWork(monitoring: Boolean, ready: Boolean, status: RegistrationStatus) =
     monitoring && ready && status != RegistrationStatus.NO_OFFICES &&
         status != RegistrationStatus.NEEDS_SETUP && status != RegistrationStatus.DISABLED
 
 /** Persist REGISTERING before changing fences. A leftover marker means a prior attempt was interrupted. */
-internal fun CoverageLedger.beginRefresh(now: Instant, zone: java.time.ZoneId): CoverageLedger {
+internal fun CoverageLedger.beginRefresh(now: Instant, zone: ZoneId): CoverageLedger {
     val prior = if (registration == RegistrationStatus.REGISTERING) outage(now, zone) else this
     return prior.copy(registration = RegistrationStatus.REGISTERING)
 }
 
 enum class WeekdayOutcome(private val transient: Boolean = false) {
     STARTED, STORAGE_UNAVAILABLE(true), PREREQUISITES_MISSING, REGISTRATION_FAILED(true),
-    FIX_UNAVAILABLE(true), CHECK_FAILED(true), CHANGED, STALE, UNCERTAIN, CONFIRMED, OUTSIDE;
+    FIX_UNAVAILABLE(true), CHECK_FAILED(true), CHANGED, STALE(true), UNCERTAIN, CONFIRMED, OUTSIDE;
 
     // WorkManager resets the attempt count after completing a periodic run.
     internal fun retry(attempt: Int) = transient && attempt in 0..1

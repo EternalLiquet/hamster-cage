@@ -101,7 +101,7 @@ class CaptureController private constructor(context: Context) {
         val reset = PrivacyResetStore.read(application) as? PrivacyResetState.Idle ?: return
         val state = repository.state.first() as? StorageState.Ready ?: return
         if (needsRegistrationRepair(processStarted, CaptureHealth.state.value.registration,
-                CoverageStore.state(application).first()) ||
+                CoverageStore.state(application).first(), state.snapshot.policy.zoneId) ||
             !registrar.appliedSetMatches(state.snapshot.registrationIntents(), reset.generation)) {
             refreshFromSystem(backgroundStart = true, reason = reason)
         }

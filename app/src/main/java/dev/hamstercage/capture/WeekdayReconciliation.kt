@@ -85,11 +85,15 @@ internal fun insideReconciliationWindow(now: Instant, zone: ZoneId): Boolean {
         local.hour in 7..18
 }
 
-internal fun canRequestReconciliationFix(now: Instant, zone: ZoneId, enabled: Boolean,
-    setup: LocationSetup, coverage: CoverageLedger, privacyIdle: Boolean): Boolean =
-    insideReconciliationWindow(now, zone) && enabled && privacyIdle && setup.prerequisitesReady &&
-        coverage.registration == RegistrationStatus.ACTIVE && coverage.outageStartedAt == null &&
-        coverage.policyZoneId == zone
+/** Use the same eligibility and retry rules before requesting a fix and before saving it. */
+internal fun reconciliationBlocker(now: Instant, zone: ZoneId, enabled: Boolean,
+    setup: LocationSetup, coverage: CoverageLedger, privacyIdle: Boolean): WeekdayOutcome? = when {
+    !enabled || !privacyIdle || !insideReconciliationWindow(now, zone) -> WeekdayOutcome.CHANGED
+    !setup.prerequisitesReady -> WeekdayOutcome.PREREQUISITES_MISSING
+    coverage.registration != RegistrationStatus.ACTIVE || coverage.outageStartedAt != null ||
+        coverage.policyZoneId != zone -> WeekdayOutcome.REGISTRATION_FAILED
+    else -> null
+}
 
 /** Current-state evidence only. ABSENCE leaves an old, unobserved span for review. */
 internal fun reconciliationFacts(snapshot: AppSnapshot, coverage: CoverageLedger, now: Instant,
@@ -185,12 +189,10 @@ class WeekdayReconciliationWorker(context: Context, params: WorkerParameters) : 
         catch (_: Exception) { return WeekdayOutcome.REGISTRATION_FAILED }
         val coverage = CoverageStore.state(context).first()
         val initialVersions = repository.officeVersions(initial.offices.map { it.id })
-        if (PrivacyResetStore.read(context) != reset || !MonitoringStore.read(context).enabled ||
-            !insideReconciliationWindow(Instant.now(), initial.policy.zoneId)) return WeekdayOutcome.CHANGED
-        val setup = LocationPermissions.read(context)
-        if (!setup.prerequisitesReady) return WeekdayOutcome.PREREQUISITES_MISSING
-        if (!canRequestReconciliationFix(Instant.now(), initial.policy.zoneId, true, setup, coverage, true))
-            return WeekdayOutcome.REGISTRATION_FAILED
+        val enabled = MonitoringStore.read(context).enabled
+        val idle = PrivacyResetStore.read(context) == reset
+        reconciliationBlocker(Instant.now(), initial.policy.zoneId, enabled,
+            LocationPermissions.read(context), coverage, idle)?.let { return it }
 
         val fix = try {
             withTimeoutOrNull(20_000) {
@@ -204,15 +206,13 @@ class WeekdayReconciliationWorker(context: Context, params: WorkerParameters) : 
             val state = repository.state.first() as? StorageState.Ready
                 ?: return@withLock WeekdayOutcome.STORAGE_UNAVAILABLE
             val snapshot = state.snapshot
-            if (PrivacyResetStore.read(context) != reset || !MonitoringStore.read(context).enabled ||
-                snapshot.offices != initial.offices || snapshot.policy.zoneId != initial.policy.zoneId ||
+            if (snapshot.offices != initial.offices || snapshot.policy.zoneId != initial.policy.zoneId ||
                 repository.officeVersions(snapshot.offices.map { it.id }) != initialVersions)
                 return@withLock WeekdayOutcome.CHANGED
-            val currentSetup = LocationPermissions.read(context)
-            if (!currentSetup.prerequisitesReady) return@withLock WeekdayOutcome.PREREQUISITES_MISSING
             val currentCoverage = CoverageStore.state(context).first()
-            if (!canRequestReconciliationFix(now, snapshot.policy.zoneId, true, currentSetup, currentCoverage, true))
-                return@withLock WeekdayOutcome.CHANGED
+            reconciliationBlocker(now, snapshot.policy.zoneId, MonitoringStore.read(context).enabled,
+                LocationPermissions.read(context), currentCoverage, PrivacyResetStore.read(context) == reset)
+                ?.let { return@withLock it }
 
             val age = SystemClock.elapsedRealtimeNanos() - fix.elapsedRealtimeNanos
             val wallAge = now.toEpochMilli() - fix.time
