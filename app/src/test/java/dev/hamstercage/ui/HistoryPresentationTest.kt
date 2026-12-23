@@ -14,6 +14,30 @@ class HistoryPresentationTest {
     private fun input() = AttendanceInput(listOf(office), emptyList(), now = now, historyStartDate = today.minusYears(10))
     private fun days(input: AttendanceInput) = historyDays(input, AttendanceEngine.derive(input))
 
+    @Test fun revertedCorrectionReturnsAutomaticBadgeWhileManualAndActiveEditsRemainVisible() {
+        val enter = RawEvent("enter", office.id, Transition.ENTER, now.minusSeconds(7 * 3600))
+        val exit = RawEvent("exit", office.id, Transition.EXIT, now.minusSeconds(6 * 3600))
+        val baseline = input().copy(events = listOf(enter, exit))
+        val original = AttendanceEngine.derive(baseline).sessions.single()
+        val edit = Correction("edit", original.id, enter.at.plusSeconds(600), exit.at.plusSeconds(600), now.minusSeconds(60),
+            appendSequence = 1)
+        val undo = Correction("undo", original.id, edit.start, null, now,
+            revertToOriginal = true, appendSequence = 2)
+        val baselineDay = days(baseline).first()
+        val editedDay = days(baseline.copy(corrections = listOf(edit))).first()
+        val revertedDay = days(baseline.copy(corrections = listOf(edit, undo))).first()
+        assertFalse("MANUAL" in baselineDay.badges)
+        assertTrue("MANUAL" in editedDay.badges)
+        assertFalse("MANUAL" in revertedDay.badges)
+        assertEquals(baselineDay.summary.creditedMinutes, revertedDay.summary.creditedMinutes, 0.0)
+        assertEquals(baselineDay.summary.balanceMinutes, revertedDay.summary.balanceMinutes, 0.0)
+        assertEquals(baselineDay.badges.filter { it == "REVIEW" }, revertedDay.badges.filter { it == "REVIEW" })
+        val mixed = baseline.copy(corrections = listOf(edit, undo),
+            manualSessions = listOf(ManualSession("manual", office.id, now.minusSeconds(4 * 3600),
+                now.minusSeconds(3 * 3600), now)))
+        assertTrue("MANUAL" in days(mixed).first().badges)
+    }
+
     @Test fun expectedZeroDaysRemainVisibleAndUnknownIsNotAConfirmedDeficit() {
         val day = days(input()).first()
         assertEquals(today, day.date)
