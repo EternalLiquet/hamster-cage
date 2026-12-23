@@ -63,7 +63,7 @@ class WeekdayReconciliationTest {
         val coverage = ledger(now.minusSeconds(60))
         fun allowed(setup: LocationSetup = ready, enabled: Boolean = true,
             ledger: CoverageLedger = coverage, idle: Boolean = true) =
-            canRequestReconciliationFix(now, zone, enabled, setup, ledger, idle)
+            reconciliationBlocker(now, zone, enabled, setup, ledger, idle) == null
         assertTrue(allowed())
         assertFalse(allowed(enabled = false))
         assertFalse(allowed(idle = false))
@@ -73,6 +73,24 @@ class WeekdayReconciliationTest {
         assertFalse(allowed(setup = ready.copy(playServicesAvailable = false)))
         assertFalse(allowed(ledger = coverage.outage(now, zone)))
         assertFalse(allowed(ledger = coverage.copy(policyZoneId = ZoneId.of("UTC"))))
+    }
+
+    @Test fun registrationLossDuringFixRetriesUnlessEligibilityAlsoChanged() {
+        val now = time("2026-09-28T14:00:00Z")
+        val ready = LocationSetup(true, true, true, true, true)
+        val healthy = ledger(now.minusSeconds(60))
+        val failed = healthy.outage(now, zone)
+        fun blocker(coverage: CoverageLedger, at: Instant = now, enabled: Boolean = true,
+            setup: LocationSetup = ready, idle: Boolean = true) =
+            reconciliationBlocker(at, zone, enabled, setup, coverage, idle)
+        assertEquals(null, blocker(healthy))
+        assertEquals(WeekdayOutcome.REGISTRATION_FAILED, blocker(failed))
+        assertEquals(WeekdayOutcome.REGISTRATION_FAILED, blocker(healthy.beginRefresh(now, zone)))
+        assertEquals(WeekdayOutcome.CHANGED, blocker(failed, at = time("2026-09-28T23:00:00Z")))
+        assertEquals(WeekdayOutcome.CHANGED, blocker(failed, enabled = false))
+        assertEquals(WeekdayOutcome.CHANGED, blocker(failed, idle = false))
+        assertEquals(WeekdayOutcome.PREREQUISITES_MISSING, blocker(failed,
+            setup = ready.copy(backgroundLocation = false)))
     }
 
     @Test fun missedEnterStartsAtCheckAndDuplicateChecksDoNotAddFacts() {

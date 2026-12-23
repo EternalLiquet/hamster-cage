@@ -1,5 +1,6 @@
 package dev.hamstercage.ui
 
+import android.content.Context
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +17,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import dev.hamstercage.MainActivity
 import dev.hamstercage.capture.CaptureStatus
 import dev.hamstercage.capture.RegistrationStatus
 import dev.hamstercage.capture.CaptureController
@@ -36,7 +36,9 @@ import org.junit.Rule
 import org.junit.Test
 
 class WeekdayMonitoringUiTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    // MainActivity.onResume reconciles the emulator's actual permissions and can
+    // cancel the synthetic job before the opt-out button is ever pressed.
+    @get:Rule val compose = createAndroidComposeRule<OfficeTestActivity>()
 
     @Test fun disclosureLastVerifiedAndDisableControlAreVisible() {
         var toggle: Boolean? = null
@@ -79,6 +81,18 @@ class WeekdayMonitoringUiTest {
 
     @Test fun continueWithoutDetectionStopsMonitoringAndWorkBeforeHidingSetup() {
         val context = compose.activity.applicationContext
+        // Exercise a real transition on the clean preview fixture. Never override a
+        // pre-existing opt-out just to arrange test state.
+        assertTrue("Expected a clean monitoring fixture", runBlocking { MonitoringStore.read(context).enabled })
+        try {
+            verifyMonitoringOptOut(context)
+        } finally {
+            // The test persists the opt-out. Restore the original switch for a repeat run.
+            runBlocking { MonitoringStore.setEnabled(context, true) }
+        }
+    }
+
+    private fun verifyMonitoringOptOut(context: Context) {
         val work = WorkManager.getInstance(context)
         var enabled by mutableStateOf(true)
         compose.activity.runOnUiThread {
@@ -95,11 +109,12 @@ class WeekdayMonitoringUiTest {
                 }
             }
         }
-        WeekdayReconciliation.schedule(context, needsFastCheck = false)
-        compose.waitUntil(10_000) {
-            work.getWorkInfosForUniqueWork(WeekdayReconciliation.NAME).get(5, TimeUnit.SECONDS)
-                .any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
-        }
+        fun jobs() = work.getWorkInfosForUniqueWork(WeekdayReconciliation.NAME).get(5, TimeUnit.SECONDS)
+        fun active(job: WorkInfo) = job.state == WorkInfo.State.ENQUEUED || job.state == WorkInfo.State.RUNNING
+        // Keep the real periodic request pending so this test never needs a location fix.
+        WeekdayReconciliation.schedule(context, needsFastCheck = false, initialDelayMinutes = 15)
+        compose.waitUntil(10_000) { jobs().any(::active) }
+        val target = jobs().single(::active).id
         compose.onNodeWithText("Continue without detection").performScrollTo().performClick()
         compose.waitUntil(15_000) {
             compose.onAllNodesWithText("Attendance monitoring disabled").fetchSemanticsNodes().isNotEmpty()
@@ -108,12 +123,8 @@ class WeekdayMonitoringUiTest {
             .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Review and re-enable detection").performScrollTo().assertIsDisplayed()
         assertFalse(runBlocking { MonitoringStore.read(context).enabled })
-        compose.waitUntil(10_000) {
-            work.getWorkInfosForUniqueWork(WeekdayReconciliation.NAME).get(5, TimeUnit.SECONDS)
-                .none { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING }
-        }
-        assertTrue(work.getWorkInfosForUniqueWork(WeekdayReconciliation.NAME).get(5, TimeUnit.SECONDS)
-            .any { it.state == WorkInfo.State.CANCELLED })
+        compose.waitUntil(10_000) { jobs().none(::active) }
+        assertEquals(WorkInfo.State.CANCELLED, jobs().single { it.id == target }.state)
         compose.onNodeWithText("Review and re-enable detection").performClick()
         compose.onNodeWithText("Enable attendance monitoring").performScrollTo().assertIsDisplayed()
     }

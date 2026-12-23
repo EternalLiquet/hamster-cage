@@ -44,3 +44,11 @@ After an EXIT delivery the app schedules one inexact bounded worker that request
 - **Older rows.** Logs written before the deadline cases were separated store both as one value; they are read back as `PAST_DEADLINE_BEFORE_REQUEST`, meaning the window had closed before any location request without saying why.
 - **Storage and retention.** Rows live in app-private storage excluded from backup, keeping the newest 1,000 started within 30 days. Writes share the capture gate with history deletion and are skipped for an older privacy generation, so a late attempt cannot recreate rows a reset removed. Deleting attendance history clears the log. `boundaryCheckDiagnostics` is `null` when the log could not be read, and `oldestRetainedCheckAt` shows where the retained log begins.
 - **Preview.** The share preview counts the included recorded check attempts.
+
+## Weekday monitoring diagnostics (#169)
+
+The preview lists the count of weekday checks. The optional `weekdayChecks` field contains only attempts started during the selected policy-local day, with start time, zero-based attempt number and outcome. A null field means the log was unavailable. A remaining `STARTED` row means no final outcome was saved. An empty list or a gap in timestamps cannot prove that Android skipped a job. The process could have stopped, the log could have been pruned, or a write could have failed.
+
+The app stores up to 2,000 entries locally and prunes entries older than 30 days on write. Deleting attendance history removes these entries. They carry no coordinates, office identifiers or exception text, and never change attendance. Only the existing user-initiated day share can export them.
+
+Eligible transient failures can retry twice with exponential backoff starting at one minute. Each run rechecks eligibility before requesting a location. Monitoring remains subject to Android scheduling and battery restrictions. A pending refresh is recorded before the app changes geofences, so the next eligible worker can repair an interrupted attempt even if its process survived. A successful repair cannot establish past presence.
