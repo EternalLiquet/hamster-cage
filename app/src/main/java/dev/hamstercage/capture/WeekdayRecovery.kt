@@ -2,6 +2,18 @@ package dev.hamstercage.capture
 
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CancellationException
+
+/**
+ * Repeat a failed enqueue once before starting registration. UPDATE uses the same work name,
+ * including when a timed-out enqueue actually committed. Persistent scheduler errors are
+ * reported by the caller and must not disable otherwise functioning geofences.
+ */
+internal fun ensureRecoveryScheduled(enqueue: () -> Unit) {
+    try { enqueue() }
+    catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { enqueue() }
+}
 
 /** Starting the process does not establish successful platform registration. */
 internal fun needsRegistrationRepair(initialized: Boolean, live: RegistrationStatus, ledger: CoverageLedger) =

@@ -163,7 +163,7 @@ class CaptureController private constructor(context: Context) {
                 val intents = state.snapshot.registrationIntents()
                 if (monitoring && ready && intents.isNotEmpty()) {
                     // Arrange a recovery path before a suspending platform call can be cancelled.
-                    updateReconciliationAfterObservation(application, state.snapshot, now)
+                    updateReconciliationAfterObservation(application, state.snapshot, now, beforeRefresh = true)
                     if (force || !registrar.appliedSetMatches(intents, reset.generation)) {
                         CoverageStore.change(application) { it.beginRefresh(now, zone) }
                     }

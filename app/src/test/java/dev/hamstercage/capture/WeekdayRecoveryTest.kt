@@ -9,6 +9,31 @@ class WeekdayRecoveryTest {
     private val now = Instant.parse("2026-03-09T11:00:00Z")
     private val zone = ZoneId.of("America/New_York")
 
+    @Test fun transientEnqueueFailureIsRetriedBeforeAnInterruptedRefresh() {
+        var calls = 0
+        var queued = false
+        ensureRecoveryScheduled {
+            if (++calls == 1) throw java.util.concurrent.TimeoutException()
+            queued = true
+        }
+        val interrupted = CoverageLedger().registrationSucceeded(now, zone, true).beginRefresh(now, zone)
+        assertEquals(2, calls)
+        assertTrue(queued && needsRegistrationRepair(true, RegistrationStatus.ACTIVE, interrupted))
+    }
+
+    @Test fun permanentEnqueueFailureIsBoundedAndCancellationIsPropagated() {
+        var calls = 0
+        try {
+            ensureRecoveryScheduled { calls++; error("unavailable") }
+            fail("The caller must be able to report exhaustion")
+        } catch (_: IllegalStateException) { assertEquals(2, calls) }
+        calls = 0
+        try {
+            ensureRecoveryScheduled { calls++; throw java.util.concurrent.CancellationException() }
+            fail("Expected cancellation")
+        } catch (_: java.util.concurrent.CancellationException) { assertEquals(1, calls) }
+    }
+
     @Test fun interruptedOrFailedRegistrationIsRetriedEvenAfterProcessInitialization() {
         val healthy = CoverageLedger().registrationSucceeded(now, zone, true)
         assertFalse(needsRegistrationRepair(true, RegistrationStatus.ACTIVE, healthy))

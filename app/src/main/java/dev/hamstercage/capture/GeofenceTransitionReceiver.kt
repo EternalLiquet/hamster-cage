@@ -61,12 +61,13 @@ class GeofenceTransitionReceiver : BroadcastReceiver() {
                         if (inserted.isNotEmpty() && snapshot != null &&
                             coverage.registration == RegistrationStatus.ACTIVE)
                             updateReconciliationAfterObservation(application, snapshot, receivedAt)
-                        if (delivery != null) try {
+                        if (delivery != null && snapshot != null) try {
                             val officeIds = delivery.events.map { it.event.officeId }
                             val versions = repository.officeVersions(officeIds)
                             if (versions.size == officeIds.size) AdaptiveConfirmation.schedule(application,
                                 delivery.representative, reset.generation,
-                                AdaptiveConfirmation.fingerprint(versions), officeIds)
+                                AdaptiveConfirmation.fingerprint(versions), officeIds,
+                                AdaptiveConfirmation.firstExitDelaySeconds(delivery.events, snapshot.offices, receivedAt))
                         } catch (cancelled: CancellationException) { throw cancelled }
                           catch (_: Exception) { recordConfirmationSchedulingFailure(application) }
                 }, onFailure = {

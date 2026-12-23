@@ -288,6 +288,30 @@ class AdaptiveConfirmationTest {
             at, at.plusSeconds(220)))
     }
 
+    @Test fun wideExitUsesDeliveryLatencyOnlyForFirstCheck() {
+        val offices = listOf(Office("a", "A", 0.0, 0.0, 150f),
+            Office("b", "B", 1.0, 1.0, 150f), Office("disabled", "Disabled", 2.0, 2.0, 150f, enabled = false))
+        fun exit(id: String, office: String, observed: Instant?, accuracy: Float?) =
+            event(id, office, Transition.EXIT).copy(receivedAt = at, observedLocationAt = observed,
+                accuracyMeters = accuracy)
+        val normal = exit("normal", "a", at.minusSeconds(120), 15f)
+        val wide = exit("wide", "b", at.minusSeconds(20), 200f)
+        assertEquals(30L, AdaptiveConfirmation.firstExitDelaySeconds(listOf(normal), offices, at))
+        assertEquals(10L, AdaptiveConfirmation.firstExitDelaySeconds(listOf(normal, wide), offices, at))
+        assertEquals(0L, AdaptiveConfirmation.firstExitDelaySeconds(
+            listOf(wide.copy(observedLocationAt = at.minusSeconds(180))), offices, at))
+        assertEquals(30L, AdaptiveConfirmation.firstExitDelaySeconds(
+            listOf(wide.copy(observedLocationAt = at.plusSeconds(1))), offices, at))
+        assertEquals(30L, AdaptiveConfirmation.firstExitDelaySeconds(
+            listOf(wide.copy(observedLocationAt = null)), offices, at))
+        assertEquals(30L, AdaptiveConfirmation.firstExitDelaySeconds(
+            listOf(wide.copy(event = wide.event.copy(officeId = "disabled"))), offices, at))
+        assertEquals(0L, AdaptiveConfirmation.firstExitDelaySeconds(
+            listOf(wide.copy(observedLocationAt = Instant.MIN)), offices, Instant.MAX))
+        assertEquals(listOf(90L, 150L, 210L, 270L), (2..5).map {
+            AdaptiveConfirmation.delaySeconds(Transition.EXIT, it) })
+    }
+
     @Test fun oldPreRecoveryVisitGetsFixTimeSplitInsteadOfAdaptiveContinuity() {
         val office = Office("a", "A", 0.0, 0.0)
         val opening = event("in", "a", Transition.ENTER, -3600)
