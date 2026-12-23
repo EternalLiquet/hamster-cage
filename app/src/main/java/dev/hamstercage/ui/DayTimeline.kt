@@ -83,7 +83,7 @@ internal fun dayTimeline(input: AttendanceInput, detail: DayExplanation): List<D
             val returning = completedByOffice[session.officeId]?.let { it <= start } == true
             val title = when {
                 session.manualSessionId != null -> "Manual session at $name"
-                session.correctionId != null && !session.correctionReverted -> "Corrected session at $name"
+                session.hasActiveCorrection -> "Corrected session at $name"
                 startEvent?.transition == Transition.PRESENCE -> "Current presence in office area · $name"
                 returning -> "Returned to office area · $name"
                 else -> "Arrived in office area · $name"
@@ -91,7 +91,7 @@ internal fun dayTimeline(input: AttendanceInput, detail: DayExplanation): List<D
             val source = when (startEvent?.transition) {
                 Transition.PRESENCE -> "Current-location presence was checked here; earlier arrival is unknown."
                 Transition.ENTER -> "A crossing into the configured office area was recorded; this is not a building badge time."
-                else -> if (session.manualSessionId != null || session.correctionId != null) "Entered or corrected by you; original observations remain below."
+                else -> if (session.manualSessionId != null || session.hasActiveCorrection) "Entered or corrected by you; original observations remain below."
                     else "Opening boundary needs review."
             }
             rows += DayTimelineRow(start, title, source, session.id)
@@ -119,7 +119,7 @@ internal fun dayTimeline(input: AttendanceInput, detail: DayExplanation): List<D
                     transient -> "Office boundary uncertain · $name"
                     unconfirmedDeparture -> "Office-area exit signal · $name"
                     session.manualSessionId != null -> "Manual session ended at $name"
-                    session.correctionId != null && !session.correctionReverted -> "Corrected session ended at $name"
+                    session.hasActiveCorrection -> "Corrected session ended at $name"
                     else -> "Left office area · $name"
                 }, when {
                     uncertain && endEvent?.transition == Transition.ABSENCE ->
