@@ -16,6 +16,40 @@ class DayTimelineTest {
         return dayTimeline(input, explainDay(input, AttendanceEngine.derive(input), date))
     }
 
+    @Test fun revertedCorrectionRestoresObservedTimelineAttribution() {
+        val enter = event("enter", Transition.ENTER, "2026-09-23T09:00:00Z")
+        val exit = event("exit", Transition.EXIT, "2026-09-23T10:00:00Z")
+        val baseline = AttendanceInput(listOf(office), listOf(enter, exit), policy = policy,
+            now = Instant.parse("2026-09-23T12:00:00Z"))
+        val original = AttendanceEngine.derive(baseline).sessions.single()
+        val edit = Correction("edit", original.id, enter.at.plusSeconds(600), exit.at.plusSeconds(600),
+            baseline.now.minusSeconds(60), appendSequence = 1)
+        val undo = Correction("undo", original.id, edit.start, null, baseline.now,
+            revertToOriginal = true, appendSequence = 2)
+        val baselineRows = rows(baseline)
+        val editedRows = rows(baseline.copy(corrections = listOf(edit)))
+        val revertedRows = rows(baseline.copy(corrections = listOf(edit, undo)))
+        assertTrue(editedRows.any { it.title == "Corrected session at Westerville Office" })
+        assertEquals(baselineRows.map { it.at to it.title }, revertedRows.map { it.at to it.title })
+        assertFalse(revertedRows.any { it.detail.contains("Entered or corrected by you") })
+        assertTrue(revertedRows.any { it.detail.contains("crossing into the configured office area") })
+    }
+
+    @Test fun revertedAuditIdDoesNotClaimUserEntryWhenOpeningObservationIsUnavailable() {
+        val start = Instant.parse("2026-09-23T09:00:00Z")
+        val end = start.plusSeconds(3600)
+        val input = AttendanceInput(listOf(office), emptyList(), policy = policy, now = end.plusSeconds(60))
+        val automatic = Session("observed", office.id, start, end, emptySet(), Confidence.HIGH)
+        val detail = explainDay(input, AttendanceResult(listOf(automatic), emptyList(), emptyList()),
+            LocalDate.parse("2026-09-23"))
+        val reverted = automatic.copy(correctionId = "undo", correctionReverted = true)
+        val automaticRows = dayTimeline(input, detail)
+        val revertedRows = dayTimeline(input, detail.copy(sessions = listOf(reverted)))
+        assertEquals(automaticRows.map { it.title to it.detail }, revertedRows.map { it.title to it.detail })
+        assertTrue(revertedRows.any { it.detail == "Opening boundary needs review." })
+        assertFalse(revertedRows.any { it.detail.contains("Entered or corrected by you") })
+    }
+
     @Test fun enteredLeftReturnedGapAndOngoingAreChronological() {
         val input = AttendanceInput(listOf(office), listOf(
             event("in1", Transition.ENTER, "2026-09-23T09:47:00Z"),

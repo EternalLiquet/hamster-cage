@@ -61,7 +61,7 @@ fun historyDays(input: AttendanceInput, result: AttendanceResult, offsetDays: In
             }
             if (date in input.policy.wfhDates) add("WFH")
             if (review) add("REVIEW")
-            if (sessions.any { it.manualSessionId != null || it.correctionId != null }) add("MANUAL")
+            if (sessions.any { it.manualSessionId != null || it.hasActiveCorrection }) add("MANUAL")
             when (state) {
                 HistoryCoverage.BEFORE_TRACKING -> add("BEFORE TRACKING")
                 HistoryCoverage.UNKNOWN_AFTER_TRACKING -> add("UNKNOWN COVERAGE")
